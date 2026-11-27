@@ -11,7 +11,7 @@ curl -fL https://raw.githubusercontent.com/Ghost47Killer/Proxmox-QuickSetup/main
 bash /root/proxmox-quicksetup.sh
 ```
 
-If the repository is private, download via an authenticated GitHub session instead. The script refreshes APT indexes, but does not upgrade packages. After success, from a local console run `systemctl restart pveproxy` (web sessions may be interrupted), then hard-refresh the browser or use a private window.
+If the repository is private, download via an authenticated GitHub session instead. The script refreshes APT indexes, but does not upgrade packages. After successful configuration and APT refresh, the installer automatically restarts pveproxy and checks that it is active. Run from a local console or SSH because web sessions may briefly disconnect. Hard-refresh the browser or use a private window afterward.
 
 ## Compatibility and recovery
 
