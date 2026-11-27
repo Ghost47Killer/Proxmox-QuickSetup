@@ -107,5 +107,8 @@ for p, s in changes.items():
 print("Configuration complete." if changes else "Already configured.")
 PY
 apt-get update -o APT::Update::Error-Mode=any
-echo "Complete. Restart pveproxy manually, then refresh your browser."
+echo "Restarting pveproxy (web sessions may briefly disconnect)..."
+systemctl restart pveproxy
+systemctl is-active --quiet pveproxy
+echo "Complete. pveproxy is active. Hard-refresh your browser."
 echo "Backup: $backup"
