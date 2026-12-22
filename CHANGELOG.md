@@ -1,10 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+Promoted the release candidate without changing installer or updater behavior. A live update on Proxmox VE 9.3.1 and Debian 13.8 upgraded 56 packages, installed one new kernel package and removed none. QuickSetup verified the popup patch after the widget toolkit moved from 5.2.23 to 5.2.24. All three checked Proxmox services were active and `dpkg --audit` reported no issues.
+
+The default download server handled the update. All regional probes passed. Failover was tested separately in isolation.
+
 ## 1.1.0-rc.1
 
 Added the interactive menu, explicit install and update modes, verified regional repository selection, guarded package downloads and upgrades, and conditional restoration of the popup patch. Existing install flags still select installation. No arguments now open the menu.
 
-Local regression checks use temporary source trees, mocked package and service operations, and the SHA-256 verified Proxmox widget toolkit 5.2.24 package. Run `bash -n install.sh`, `sha256sum -c SHA256SUMS` and `python3 -B -m unittest discover -s tests -v` with Python 3.10+, Node.js, dpkg-deb and access to download.proxmox.com. Live update validation remains pending.
+Local regression checks use temporary source trees, mocked package and service operations, and the SHA-256 verified Proxmox widget toolkit 5.2.24 package. Run `bash -n install.sh`, `sha256sum -c SHA256SUMS` and `python3 -B -m unittest discover -s tests -v` with Python 3.10+, Node.js, dpkg-deb and access to download.proxmox.com.
 
 ## 1.0.0-rc.1
 
