@@ -165,6 +165,20 @@ def plan_sources(apt, originals=None):
     return changes, ceph
 
 
+POPUPS = (
+    (
+        "108366cbd62dd814b1d80786b863c8751fd6e0b68f16736966b2c15ccdbc6449",
+        "299ee6bc1ac92560be27a4867cd2e8d3c31bfb130e4d61ab347068c44ca1fc0c",
+        "orig_cmd()", "})",
+    ),
+    (
+        "1c2df6ba0db86198fba4512af3c02c8b932d87767f336984781b73fc7f741330",
+        "934e2c56db73f6f63283b9e4f1ce7f8c8f40115d8c295cdbfec6adcc155629f3",
+        "a()", "}})",
+    ),
+)
+
+
 # Only patch the specific popup branch, preserving the request and other callbacks.
 def patch(s):
     # Refuse old broad bypass: require reinstall of matching toolkit first.
@@ -172,27 +186,28 @@ def patch(s):
         raise ValueError(
             "Legacy broad patch detected; reinstall matching toolkit package first"
         )
-    # Anchor both branches to the same function. Reject unfamiliar expressions.
-    signature = (
-        r"\bchecked_command\s*:\s*function\s*\((\w+)\)\s*\{\s*"
-        r'if\s*\(\s*(?P<condition>[\w.]+\.status\s*!==?\s*["\']active["\'])\s*\)\s*'
-        r'\{\s*Ext\.Msg\.show\(\{\s*title:\s*["\']No valid subscription["\']\s*\}\);?\s*\}'
-        r"\s*else\s*\{\s*\1\(\s*\);?\s*\}\s*\}"
-    )
-    prefix = "false " + MARK + " && ("
-    plain = s
-    if MARK in s:
-        plain = re.sub(re.escape(prefix) + r"([^()]+)\)", r"\1", s, count=1)
-    matches = list(re.finditer(signature, plain))
-    if len(matches) != 1 or len(re.findall(r"\bchecked_command\s*:", plain)) != 1:
-        raise ValueError(
-            "Unknown popup signature. Use --keep-popup for repository setup."
-        )
-    a, b = matches[0].span("condition")
-    result = plain[:a] + prefix + plain[a:b] + ")" + plain[b:]
-    if MARK in s and (result != s or s.count(MARK) != 1):
-        raise ValueError("Unexpected patch marker")
-    return result
+    # Match the complete vendor method, independent of changes elsewhere
+    # in the bundle. Accept only its original or exact patched form.
+    if len(re.findall(r"\bchecked_command\s*:", s)) != 1:
+        raise ValueError("Missing or ambiguous checked_command")
+    start = s.find("checked_command:")
+    end = s.find("assemble_field_data:", start)
+    if start < 0 or end < 0:
+        raise ValueError("Unknown toolkit layout. Use --keep-popup for repository setup.")
+    method = s[start:end].rstrip()
+    # proxmox-widget-toolkit 5.2.24, readable and minified respectively.
+    for original, patched, callback, terminator in POPUPS:
+        digest = hashlib.sha256(method.encode()).hexdigest()
+        if digest == patched and s.count(MARK) == 1:
+            return s
+        if digest == original and MARK not in s:
+            a = method.index("Ext.Msg.show(")
+            b = method.index(terminator, a) + len(terminator)
+            updated = method[:a] + MARK + callback + method[b:]
+            if hashlib.sha256(updated.encode()).hexdigest() != patched:
+                raise ValueError("Unexpected popup replacement")
+            return s[:start] + updated + s[start + len(method):]
+    raise ValueError("Unknown popup signature. Use --keep-popup for repository setup.")
 
 
 def atomic(p, data, meta=None):

@@ -31,19 +31,9 @@ class Tests(unittest.TestCase):
             (d / "other.sources").write_text(q.DESIRED)
             self.assertRaises(ValueError, q.plan_sources, apt)
 
-    def test_popup(self):
-        for arg in ["orig_cmd", "a"]:
-            s = (
-                "checked_command: function("
-                + arg
-                + ') { if (res.data.status !== "active") { Ext.Msg.show({title: "No valid subscription"}); } else { '
-                + arg
-                + "(); } }"
-            )
-            new = q.patch(s)
-            self.assertIn(q.MARK, new)
-            self.assertEqual(q.patch(new), new)
+    def test_unknown_popup(self):
         self.assertRaises(ValueError, q.patch, "unknown")
+
 
     def test_rollback(self):
         with tempfile.TemporaryDirectory() as t:
