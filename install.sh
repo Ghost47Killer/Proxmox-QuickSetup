@@ -321,7 +321,7 @@ def rollback(b, m):
         print("Files restored. APT refresh failed; check original sources.")
 
 
-VERSION = "1.1.0-rc.1"
+VERSION = "1.1.0"
 SUITE = "trixie"
 DEFAULT = "download.proxmox.com"
 SERVERS = {
