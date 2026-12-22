@@ -113,7 +113,7 @@ class Safety(unittest.TestCase):
         key = self.root / "key"
         key.touch()
         with patch.multiple(
-            q, APT=self.root, STATE=self.root / "state", KEY=key
+            q, APT=self.root, STATE=self.root / "state", KEY=key, LOCKS=[]
         ), patch.object(q, "run"), patch.object(
             q.subprocess, "check_output", return_value=b""
         ), patch(
