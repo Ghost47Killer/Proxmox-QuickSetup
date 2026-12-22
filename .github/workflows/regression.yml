@@ -1,0 +1,12 @@
+name: Regression
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sha256sum -c SHA256SUMS
+      - run: bash -n install.sh
+      - run: python3 -m unittest discover -s tests -v

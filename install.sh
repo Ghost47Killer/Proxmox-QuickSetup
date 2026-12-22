@@ -1,114 +1,425 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-[[ $EUID -eq 0 ]] || { echo "Run as root."; exit 1; }
+[[ $EUID -eq 0 ]] || { echo 'Run as root.'; exit 1; }
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+for cmd in python3 pveversion apt-get systemctl curl flock dpkg gpg; do
+ command -v "$cmd" >/dev/null || { echo "Missing dependency: $cmd"; exit 1; }
+done
 . /etc/os-release
-[[ ${VERSION_CODENAME:-} == trixie ]] && command -v pveversion >/dev/null || { echo "Requires Proxmox VE 9 on Debian Trixie."; exit 1; }
-[[ $(pveversion) == pve-manager/9.* ]] || { echo "Unsupported Proxmox version."; exit 1; }
+[[ ${VERSION_CODENAME:-} == trixie && $(pveversion) == pve-manager/9.* ]] || { echo 'Requires Proxmox VE 9 on Debian Trixie.'; exit 1; }
 umask 077
-backup=$(mktemp -d /root/proxmox-quicksetup.XXXXXXXX)
-echo "Backup: $backup"
-cp -a /etc/apt "$backup/"
-python3 - "$backup" <<'PY'
-import pathlib, re, shutil, sys, os, tempfile
-backup = pathlib.Path(sys.argv[1])
-base = pathlib.Path('/usr/share/javascript/proxmox-widget-toolkit')
-rules = {
-    'proxmoxlib.js': (
-        'checked_command: function (orig_cmd) {',
-        'checked_command: function (orig_cmd) {\n            orig_cmd(); return; // PortableDevelopment-no-nag',
-    ),
-    'proxmoxlib.min.js': (
-        'checked_command:function(a){Proxmox.Utils.API2Request',
-        'checked_command:function(a){a();return;/*PortableDevelopment-no-nag*/Proxmox.Utils.API2Request',
-    ),
-}
-changes = {}
-for name, (old, new) in rules.items():
-    p = base / name
-    if not p.is_file():
-        sys.exit(f"Unsupported toolkit: {name} missing. No changes made.")
-    s = p.read_text()
-    if new in s or (name == 'proxmoxlib.js' and 'orig_cmd(); return; // PortableDevelopment-no-nag' in s):
-        continue
-    if s.count(old) != 1 or 'No valid subscription' not in s:
-        sys.exit(f"Unsupported toolkit: {name}. No changes made.")
-    changes[p] = s.replace(old, new, 1)
-    shutil.copy2(p, backup / name)
-apt = pathlib.Path('/etc/apt')
-target = apt / 'sources.list.d/proxmox.sources'
-key = pathlib.Path('/usr/share/keyrings/proxmox-archive-keyring.gpg')
-if not key.is_file():
-    sys.exit("Missing Proxmox repository signing key. No changes made.")
-# Disable only Enterprise stanzas; refuse ambiguous mixed-URI stanzas.
-for p in sorted((apt / 'sources.list.d').glob('*.sources')):
-    s = p.read_text()
-    parts = re.split(r'(\n[ \t]*\n)', s)
-    for i in range(0, len(parts), 2):
-        stanza = parts[i]
-        uris = re.search(r'(?im)^URIs:[ \t]*([^\n]*(?:\n[ \t]+[^\n]*)*)', stanza)
-        if uris and 'enterprise.proxmox.com' in uris.group(1).lower():
-            if any('enterprise.proxmox.com' not in u.lower() for u in uris.group(1).split()):
-                sys.exit(f"Mixed Enterprise URI stanza in {p}; no changes made.")
-            if re.search(r'(?im)^Enabled:', stanza):
-                stanza = re.sub(r'(?im)^Enabled:[^\n]*', 'Enabled: false', stanza)
-            else:
-                stanza = stanza.rstrip('\n') + '\nEnabled: false' + ('\n' if stanza.endswith('\n') else '')
-            parts[i] = stanza
-    updated = ''.join(parts)
-    if updated != s:
-        changes[p] = updated
-for p in [apt / 'sources.list', *sorted((apt / 'sources.list.d').glob('*.list'))]:
-    if not p.exists():
-        continue
-    s = p.read_text()
-    updated = re.sub(r'(?im)^([ \t]*deb(?:-src)?[ \t]+[^\n]*https?://enterprise\.proxmox\.com/[^\n]*)$', r'# \1', s)
-    if updated != s:
-        changes[p] = updated
-# Preserve existing custom sources; refuse duplicate or ambiguous definitions.
-desired = """Types: deb
-URIs: http://download.proxmox.com/debian/pve
-Suites: trixie
-Components: pve-no-subscription
-Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
-"""
-for p in [apt / 'sources.list', *sorted((apt / 'sources.list.d').glob('*.list')), *sorted((apt / 'sources.list.d').glob('*.sources'))]:
-    if not p.exists() or p == target:
-        continue
-    s = changes.get(p, p.read_text())
-    if p.suffix == '.sources':
-        for stanza in re.split(r'\n[ \t]*\n', s):
-            if re.search(r'(?im)^Components:[^\n]*\bpve-no-subscription\b', stanza) and not re.search(r'(?im)^Enabled:[ \t]*false[ \t]*$', stanza):
-                sys.exit(f"Existing no-subscription source in {p}; review manually. No changes made.")
-    elif re.search(r'(?im)^[ \t]*deb(?:-src)?[ \t]+[^\n]*\bpve-no-subscription\b', s):
-        sys.exit(f"Existing no-subscription source in {p}; review manually. No changes made.")
-if target.exists():
-    s = changes.get(target, target.read_text())
-    if s.strip() != desired.strip():
-        sys.exit(f"Custom source at {target}; review manually. No changes made.")
-else:
-    changes[target] = desired
-for p, s in changes.items():
-    # Write alongside original and preserve existing metadata.
-    fd, temp = tempfile.mkstemp(prefix='.quicksetup-', dir=p.parent)
-    try:
-        with os.fdopen(fd, 'w') as f:
-            f.write(s)
-        if p.exists():
-            shutil.copystat(p, temp)
-            st = p.stat()
-            os.chown(temp, st.st_uid, st.st_gid)
+exec 9>/run/proxmox-quicksetup.lock
+flock -n 9 || { echo 'Another QuickSetup is running.'; exit 1; }
+python3 -I - "$@" <<'PY'
+import argparse, hashlib, json, os, pathlib, re, shutil, signal, subprocess, tempfile, time
+from urllib.parse import urlsplit
+
+P = pathlib.Path
+APT = P("/etc/apt")
+BASE = P("/usr/share/javascript/proxmox-widget-toolkit")
+KEY = P("/usr/share/keyrings/proxmox-archive-keyring.gpg")
+STATE = P("/root/proxmox-quicksetup-backups")
+MARK = "/*QuickSetup-no-nag-v1*/"
+DESIRED = f"Types: deb\nURIs: http://download.proxmox.com/debian/pve\nSuites: trixie\nComponents: pve-no-subscription\nSigned-By: {KEY}\n"
+
+
+def run(*args):
+    subprocess.run(args, check=True)
+
+
+def fields(stanza):
+    result = {}
+    current = None
+    for line in stanza.splitlines():
+        if line.startswith("#"):
+            continue
+        if line.startswith((" ", "\t")) and current:
+            result[current] += " " + line.strip()
+            continue
+        if not line.strip():
+            continue
+        m = re.fullmatch(r"([\w-]+):\s*(.*)", line)
+        if not m:
+            raise ValueError("Malformed Deb822 stanza")
+        current = m[1].lower()
+        if current in result:
+            raise ValueError("Duplicate Deb822 field: " + current)
+        result[current] = m[2].strip()
+    return result
+
+
+def enterprise(uri):
+    return urlsplit(uri).hostname == "enterprise.proxmox.com"
+
+
+def compatible(uri, suite, signed):
+    u = urlsplit(uri)
+    return (
+        u.scheme in ("http", "https")
+        and u.hostname == "download.proxmox.com"
+        and not u.username
+        and not u.password
+        and u.port is None
+        and not u.query
+        and not u.fragment
+        and u.path.rstrip("/") == "/debian/pve"
+        and suite == "trixie"
+        and signed == str(KEY)
+    )
+
+
+def plan_sources(apt, originals=None):
+    changes = {}
+    found = 0
+    ceph = False
+    target = apt / "sources.list.d/proxmox.sources"
+    for p in [
+        apt / "sources.list",
+        *sorted((apt / "sources.list.d").glob("*.list")),
+        *sorted((apt / "sources.list.d").glob("*.sources")),
+    ]:
+        if p.is_symlink() or (p.exists() and not p.is_file()):
+            raise ValueError(f"Unsafe source: {p}")
+        if not p.exists():
+            continue
+        raw = p.read_bytes()
+        if originals is not None:
+            originals[p] = raw
+        s = raw.decode().replace("\r\n", "\n")
+        updated = s
+        if p.suffix == ".sources":
+            parts = re.split(r"(\n[ \t]*\n)", s)
+            for i in range(0, len(parts), 2):
+                f = fields(parts[i])
+                uris = f.get("uris", "").split()
+                comps = f.get("components", "").split()
+                if f.get("enabled", "yes").lower() in ("no", "false", "0"):
+                    continue
+                if any(map(enterprise, uris)):
+                    if not all(map(enterprise, uris)):
+                        raise ValueError(f"Mixed Enterprise URIs: {p}")
+                    ceph |= any("/ceph" in u for u in uris)
+                    if "enabled" in f:
+                        parts[i] = re.sub(
+                            r"(?im)^Enabled:[^\n]*(?:\n[ \t]+[^\n]*)*",
+                            "Enabled: no",
+                            parts[i],
+                        )
+                    else:
+                        parts[i] = (
+                            parts[i].rstrip("\n")
+                            + "\nEnabled: no"
+                            + ("\n" if parts[i].endswith("\n") else "")
+                        )
+                elif (
+                    "pve-no-subscription" in comps
+                    and "deb" in f.get("types", "").split()
+                ):
+                    if (
+                        set(f)
+                        - {
+                            "types",
+                            "uris",
+                            "suites",
+                            "components",
+                            "signed-by",
+                            "enabled",
+                        }
+                        or comps != ["pve-no-subscription"]
+                        or len(uris) != 1
+                        or not compatible(uris[0], f.get("suites"), f.get("signed-by"))
+                    ):
+                        raise ValueError(f"Conflicting PVE source: {p}")
+                    found += 1
+            updated = "".join(parts)
         else:
-            os.chmod(temp, 0o644)
-        os.replace(temp, p)
+            lines = s.splitlines(keepends=True)
+            for i, line in enumerate(lines):
+                m = re.match(
+                    r"^\s*(deb(?:-src)?)\s+(?:\[([^\]]*)\]\s+)?(\S+)\s+(\S+)\s+([^#\n]+)",
+                    line,
+                )
+                if not m:
+                    continue
+                kind, opts, uri, suite, comps = m.groups()
+                if enterprise(uri):
+                    ceph |= "/ceph" in uri
+                    lines[i] = "# " + line
+                elif kind == "deb" and "pve-no-subscription" in comps.split():
+                    signed = re.search(r"(?:^|\s)signed-by=(\S+)", opts or "")
+                    if (
+                        len((opts or "").split()) != 1
+                        or comps.split() != ["pve-no-subscription"]
+                        or not compatible(uri, suite, signed[1] if signed else None)
+                    ):
+                        raise ValueError(f"Conflicting PVE source: {p}")
+                    found += 1
+            updated = "".join(lines)
+        if updated != s:
+            changes[p] = updated
+    if found > 1:
+        raise ValueError("Duplicate active PVE sources")
+    if not found:
+        old = changes.get(target, target.read_text() if target.exists() else "")
+        changes[target] = old.rstrip() + "\n\n" + DESIRED if old.strip() else DESIRED
+    return changes, ceph
+
+
+# Only patch the specific popup branch, preserving the request and other callbacks.
+def patch(s):
+    # Refuse old broad bypass: require reinstall of matching toolkit first.
+    if "PortableDevelopment-no-nag" in s:
+        raise ValueError(
+            "Legacy broad patch detected; reinstall matching toolkit package first"
+        )
+    # Anchor both branches to the same function. Reject unfamiliar expressions.
+    signature = (
+        r"\bchecked_command\s*:\s*function\s*\((\w+)\)\s*\{\s*"
+        r'if\s*\(\s*(?P<condition>[\w.]+\.status\s*!==?\s*["\']active["\'])\s*\)\s*'
+        r'\{\s*Ext\.Msg\.show\(\{\s*title:\s*["\']No valid subscription["\']\s*\}\);?\s*\}'
+        r"\s*else\s*\{\s*\1\(\s*\);?\s*\}\s*\}"
+    )
+    prefix = "false " + MARK + " && ("
+    plain = s
+    if MARK in s:
+        plain = re.sub(re.escape(prefix) + r"([^()]+)\)", r"\1", s, count=1)
+    matches = list(re.finditer(signature, plain))
+    if len(matches) != 1 or len(re.findall(r"\bchecked_command\s*:", plain)) != 1:
+        raise ValueError(
+            "Unknown popup signature. Use --keep-popup for repository setup."
+        )
+    a, b = matches[0].span("condition")
+    result = plain[:a] + prefix + plain[a:b] + ")" + plain[b:]
+    if MARK in s and (result != s or s.count(MARK) != 1):
+        raise ValueError("Unexpected patch marker")
+    return result
+
+
+def atomic(p, data, meta=None):
+    fd, tmp = tempfile.mkstemp(prefix=".quicksetup-", dir=p.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if meta:
+            st = meta.stat()
+            os.chown(tmp, st.st_uid, st.st_gid)
+            shutil.copystat(meta, tmp)
+        else:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, p)
+        fd = os.open(p.parent, os.O_DIRECTORY)
+        os.fsync(fd)
+        os.close(fd)
     finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
-    print(f"Updated: {p}")
-print("Configuration complete." if changes else "Already configured.")
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def save_manifest(b, m):
+    atomic(b / "manifest.json", json.dumps(m).encode())
+    os.chmod(b / "manifest.json", 0o600)
+
+
+def health():
+    for _ in range(15):
+        if (
+            subprocess.run(["systemctl", "is-active", "--quiet", "pveproxy"]).returncode
+            == 0
+            and subprocess.run(
+                [
+                    "curl",
+                    "-q",
+                    "--noproxy",
+                    "*",
+                    "-kfsS",
+                    "--max-time",
+                    "3",
+                    "-o",
+                    "/dev/null",
+                    "https://127.0.0.1:8006/",
+                ]
+            ).returncode
+            == 0
+        ):
+            return
+        time.sleep(1)
+    raise RuntimeError("pveproxy HTTPS health check failed")
+
+
+def refresh():
+    run("apt-get", "update", "-o", "APT::Update::Error-Mode=any")
+
+
+def toolkit_version():
+    return subprocess.check_output(
+        ["dpkg-query", "-W", "-f=${Version}", "proxmox-widget-toolkit"], text=True
+    ).strip()
+
+
+def rollback(b, m):
+    if m["web"] and m.get("toolkit") != toolkit_version():
+        raise RuntimeError("Toolkit version changed. Manual recovery required.")
+    # Check all files before restoring any of them.
+    for entry in m["files"]:
+        p = P(entry["path"])
+        if p.is_symlink() or (p.exists() and not p.is_file()):
+            raise RuntimeError(f"Unsafe target: {p}")
+        current = hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
+        if current not in (entry["before"], entry["after"]):
+            raise RuntimeError(f"External modification: {p}")
+        if (
+            entry["backup"]
+            and hashlib.sha256((b / entry["backup"]).read_bytes()).hexdigest()
+            != entry["before"]
+        ):
+            raise RuntimeError("Backup integrity failure")
+    for entry in reversed(m["files"]):
+        p = P(entry["path"])
+        original = b / entry["backup"] if entry["backup"] else None
+        current = hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None
+        if current == entry["before"]:
+            continue
+        if current != entry["after"]:
+            raise RuntimeError(f"External modification; manual recovery required: {p}")
+        if original:
+            atomic(p, original.read_bytes(), original)
+        else:
+            p.unlink()
+    if m["web"]:
+        run("systemctl", "restart", "pveproxy")
+        health()
+    m["state"] = "rolled-back"
+    save_manifest(b, m)
+    try:
+        refresh()
+    except subprocess.CalledProcessError:
+        print("Files restored. APT refresh failed; check original sources.")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--keep-popup", action="store_true")
+    parser.add_argument("--allow-ceph-disable", action="store_true")
+    parser.add_argument("--recover", action="store_true")
+    args = parser.parse_args()
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    if (
+        STATE.is_symlink()
+        or STATE.stat().st_uid != os.geteuid()
+        or STATE.stat().st_mode & 0o077
+    ):
+        raise RuntimeError("Unsafe backup directory")
+    pending = []
+    for b in STATE.glob("transaction-*"):
+        if b.is_symlink():
+            raise RuntimeError("Unsafe backup path")
+        if (b / "manifest.json").exists():
+            m = json.loads((b / "manifest.json").read_text())
+            if m["state"] == "pending":
+                pending.append((b, m))
+    if pending:
+        if not args.recover:
+            raise RuntimeError("Interrupted transaction; run with --recover")
+        for b, m in pending:
+            rollback(b, m)
+        return
+    if args.recover:
+        print("No pending transaction")
+        return
+    if not KEY.is_file():
+        raise RuntimeError("Missing signing key")
+    run("gpg", "--batch", "--show-keys", str(KEY))
+    # dpkg -V may return success with mismatches; explicitly check its output.
+    if subprocess.check_output(["dpkg", "-V", "proxmox-archive-keyring"]).strip():
+        raise RuntimeError("Keyring package verification failed")
+    originals = {}
+    changes, ceph = plan_sources(APT, originals)
+    if ceph and not args.allow_ceph_disable:
+        raise RuntimeError(
+            "Ceph Enterprise source detected. Configure replacement first or explicitly use --allow-ceph-disable."
+        )
+    if not args.keep_popup:
+        for name in ("proxmoxlib.js", "proxmoxlib.min.js"):
+            p = BASE / name
+            if p.is_symlink() or not p.is_file():
+                raise RuntimeError(f"Missing or unsafe toolkit file: {p}")
+            originals[p] = p.read_bytes()
+            old = originals[p].decode()
+            new = patch(old)
+            if new != old:
+                changes[p] = new
+    if not changes:
+        refresh()
+        print("Already configured")
+        return
+    for p in changes:
+        if p.is_symlink() or (p.exists() and not p.is_file()):
+            raise RuntimeError(f"Unsafe target: {p}")
+    b = P(tempfile.mkdtemp(prefix="transaction-", dir=STATE))
+    m = {"state": "pending", "files": [], "web": any(p.parent == BASE for p in changes)}
+    if m["web"]:
+        m["toolkit"] = toolkit_version()
+    for i, (p, s) in enumerate(changes.items()):
+        name = str(i) if p in originals else None
+        if name is not None:
+            atomic(b / name, originals[p], p)
+        m["files"].append(
+            {
+                "path": str(p),
+                "backup": name,
+                "before": (
+                    hashlib.sha256((b / name).read_bytes()).hexdigest()
+                    if name
+                    else None
+                ),
+                "after": hashlib.sha256(s.encode()).hexdigest(),
+            }
+        )
+    save_manifest(b, m)
+    print("Backup:", b, flush=True)
+    try:
+        for (p, s), entry in zip(changes.items(), m["files"]):
+            if (
+                p.is_symlink()
+                or (hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None)
+                != entry["before"]
+            ):
+                raise RuntimeError(f"External modification: {p}")
+            atomic(p, s.encode(), p if p.exists() else None)
+        refresh()
+        if m["web"]:
+            run("systemctl", "restart", "pveproxy")
+            health()
+        m["state"] = "complete"
+        save_manifest(b, m)
+    except BaseException:
+        print("Installation failed; rolling back", flush=True)
+        rollback(b, m)
+        raise
+    # Keep five completed/rolled-back backups; never prune pending transactions.
+    finished = sorted(
+        (
+            x
+            for x in STATE.glob("transaction-*")
+            if (x / "manifest.json").exists()
+            and json.loads((x / "manifest.json").read_text())["state"]
+            in ("complete", "rolled-back")
+        ),
+        key=lambda x: x.stat().st_mtime,
+        reverse=True,
+    )
+    for x in finished[5:]:
+        shutil.rmtree(x)
+    print("Complete.")
+
+
+def interrupted(*_):
+    raise KeyboardInterrupt("Interrupted")
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    main()
 PY
-apt-get update -o APT::Update::Error-Mode=any
-echo "Restarting pveproxy (web sessions may briefly disconnect)..."
-systemctl restart pveproxy
-systemctl is-active --quiet pveproxy
-echo "Complete. pveproxy is active. Hard-refresh your browser."
-echo "Backup: $backup"
