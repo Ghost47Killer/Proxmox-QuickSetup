@@ -1,4 +1,4 @@
-# Proxmox QuickSetup
+# Proxmox QuickSetup v1.1.2
 
 Configure or update a Proxmox VE 9 host running Debian 13 (Trixie, amd64). Run on one node at a time as root from SSH or the local console. Schedule a maintenance window and back up guests and host data before updating. Keep console access available.
 
@@ -7,7 +7,7 @@ Configure or update a Proxmox VE 9 host running Debian 13 (Trixie, amd64). Run o
 This downloads the reviewed script to a private temporary file, checks its SHA-256 digest and opens the menu. A blank selection exits.
 
 ```bash
-(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL https://raw.githubusercontent.com/Ghost47Killer/Proxmox-QuickSetup/0341ce19b9e30ba14781716b5703ad8f297bd234/install.sh -o "$f"; echo "021b20bbbd49bea83b82d260858e7b49b46e61c128424151b8b56e02a1394553  $f" | sha256sum -c -; bash "$f")
+(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL https://raw.githubusercontent.com/Ghost47Killer/Proxmox-QuickSetup/0b5218ce3565bead415cd5e535e202762e72f7f4/install.sh -o "$f"; echo "a85b57867bebede0fd6dc3c3b53eec7428f1c4d5e3457fe3061d6d6b68e04efa  $f" | sha256sum -c -; bash "$f")
 ```
 
 Selection starts the operation immediately. For unattended use, save the same verified file as `install.sh` and use an explicit option.
