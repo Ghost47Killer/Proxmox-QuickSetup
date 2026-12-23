@@ -191,10 +191,30 @@ class Network(Environment):
             self.assertRaises(ValueError, q.probe, q.DEFAULT)
 
     def test_noninteractive(self):
-        with patch.object(q.subprocess, "run", return_value=Mock(returncode=0, stdout="")) as run:
-            q.apt([], "dist-upgrade")
+        child = Mock(stdout=io.StringIO("first\nsecond\n"))
+        child.wait.return_value = 0
+        with patch.object(q.subprocess, "Popen", return_value=child) as run:
+            self.assertEqual(q.apt([], "dist-upgrade"), "first\nsecond\n")
             self.assertEqual(run.call_args.kwargs["env"]["DEBIAN_FRONTEND"], "noninteractive")
             self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertIn("first\nsecond\n", self.log.getvalue())
+
+    def test_streaming_preserves_failure_output(self):
+        def lines():
+            yield "Downloading packages\n"
+            self.assertIn("Downloading packages", self.log.getvalue())
+            yield "Repository failed\n"
+        from unittest.mock import MagicMock
+        stream = MagicMock()
+        stream.__iter__.side_effect = lines
+        child = Mock(stdout=stream)
+        child.wait.return_value = 42
+        with patch.object(q.subprocess, "Popen", return_value=child):
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                q.apt([], "update")
+        self.assertEqual(raised.exception.output, "Downloading packages\nRepository failed\n")
+        self.assertEqual(raised.exception.returncode, 42)
+        child.kill.assert_not_called()
 
 
 class Update(Environment):

@@ -10,12 +10,14 @@ done
 umask 077
 exec 9>/run/proxmox-quicksetup.lock
 flock -n 9 || { echo 'Another QuickSetup is running.'; exit 1; }
-exec python3 -I - "$@" <<'PY'
+export QUICKSETUP_SOURCE="${BASH_SOURCE[0]}"
+exec python3 -I -u - "$@" <<'PY'
 import argparse, hashlib, json, os, pathlib, re, shutil, signal, subprocess, tempfile, time
 import concurrent.futures
 import fcntl
 import sys
 import contextlib
+import stat
 from urllib.parse import urlsplit
 
 P = pathlib.Path
@@ -344,7 +346,7 @@ def rollback(b, m):
         print("Files restored. APT refresh failed; check original sources.")
 
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 SUITE = "trixie"
 DEFAULT = "download.proxmox.com"
 SERVERS = {
@@ -395,6 +397,72 @@ def options(argv):
         args.update = choice == "2"
         args.install = choice == "1"
     return args
+
+
+
+def use_detached_console():
+    # The Proxmox web shell is owned by pveproxy. SSH is independent. Treat
+    # other local interactive consoles the same way; noninteractive callers
+    # retain the synchronous entry point and exit status.
+    return (not os.environ.get("SSH_CONNECTION")
+            and os.environ.get("QUICKSETUP_WORKER") != "1"
+            and (os.isatty(1) or os.isatty(2)))
+
+
+def worker_arguments(args):
+    action = "--recover" if args.recover else "--update" if args.update else "--install"
+    return [action] + (["--keep-popup"] if args.keep_popup else []) + (
+        ["--allow-ceph-disable"] if args.allow_ceph_disable else [])
+
+
+def stage_console_worker():
+    source = P(os.environ["QUICKSETUP_SOURCE"]).resolve(strict=True)
+    # The downloaded installer must be a normal, owner-controlled source file.
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        st = os.fstat(stream.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise RuntimeError("Use a verified root-owned installer file or run from SSH.")
+        content = stream.read(2 * 1024 * 1024 + 1)
+    if not content or len(content) > 2 * 1024 * 1024:
+        raise RuntimeError("Invalid installer source file")
+    job = P(tempfile.mkdtemp(prefix="proxmox-quicksetup-job-", dir="/run"))
+    script, log = job / "install.sh", job / "run.log"
+    script.write_bytes(content)
+    script.chmod(0o700)
+    log.touch(mode=0o600, exist_ok=False)
+    return job, script, log
+
+
+def detach_console(args):
+    if not shutil.which("systemd-run"):
+        raise RuntimeError("Use SSH: systemd-run is unavailable for a detached console operation.")
+    job, script, log = stage_console_worker()
+    unit = job.name + ".service"
+    print("Launching independent QuickSetup operation. The browser console may disconnect.", flush=True)
+    print("Progress log:", log, flush=True)
+    print("After reconnecting: cat", log, flush=True)
+    # The original shell obtained this flock. Release before starting the
+    # independent service, which reacquires the same lock before ANY changes.
+    fcntl.flock(9, fcntl.LOCK_UN)
+    os.close(9)
+    cmd = ["systemd-run", "--wait", "--collect", "--unit=" + unit,
+           "--property=Type=exec", "--property=StandardInput=null",
+           "--property=StandardOutput=append:" + str(log),
+           "--property=StandardError=inherit", "--setenv=QUICKSETUP_WORKER=1",
+           "/bin/bash", str(script), *worker_arguments(args)]
+    # The service manager owns the child, not this terminal. Never --pipe or
+    # --pty: those would tie its stdout and lifetime to the web console.
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, start_new_session=True)
+    with log.open("r", encoding="utf-8", errors="replace") as output:
+        while proc.poll() is None:
+            chunk = output.read()
+            if chunk:
+                print(chunk, end="", flush=True)
+            time.sleep(0.2)
+        print(output.read(), end="", flush=True)
+    if proc.returncode:
+        raise RuntimeError(f"Detached operation failed ({proc.returncode}); inspect {log}")
+    print("Detached operation finished successfully.", flush=True)
 
 
 def probe(host):
@@ -696,7 +764,7 @@ def apt(opts, *args):
         NEEDRESTART_MODE="l",
         UCF_FORCE_CONFFOLD="1",
     )
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         cmd,
         start_new_session=True,
         env=env,
@@ -706,10 +774,30 @@ def apt(opts, *args):
         text=True,
         errors="replace",
     )
-    print(proc.stdout, flush=True)
-    if proc.returncode:
-        raise subprocess.CalledProcessError(proc.returncode, cmd, output=proc.stdout)
-    return proc.stdout
+    lines = []
+    display = True
+    try:
+        for line in proc.stdout:
+            lines.append(line)
+            if display:
+                try:
+                    print(line, end="", flush=True)
+                except OSError:
+                    # Losing the display must not kill a package transaction.
+                    display = False
+        code = proc.wait()
+    except BaseException:
+        # During actual installation finish_installation defers terminating
+        # signals, matching the previous subprocess.run behavior.
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        proc.stdout.close()
+    output = "".join(lines)
+    if code:
+        raise subprocess.CalledProcessError(code, cmd, output=output)
+    return output
 
 
 def simulation(output):
@@ -767,8 +855,11 @@ def download_install(b, m, files, target, hosts, summary, view):
         print("Selected:", SERVERS[host], flush=True)
         opts = apt_sources(view, files, target, host)
         try:
+            print("Refreshing package indexes...", flush=True)
             apt(opts, "update", "--error-on=any")
+            print("Checking the package upgrade plan...", flush=True)
             plan = simulation(apt(opts, "-s", "dist-upgrade"))
+            print("Downloading packages...", flush=True)
             apt(opts, *flags, "--download-only", "dist-upgrade")
         except subprocess.CalledProcessError as exc:
             msg = exc.output or ""
@@ -797,6 +888,7 @@ def download_install(b, m, files, target, hosts, summary, view):
         m["phase"] = "installation started"
         save_manifest(b, m)
         # Never retry this call. APT enforces the no-removal rule under its own lock.
+        print("Installing verified cached packages...", flush=True)
         with finish_installation():
             apt(opts, *flags, "--no-download", "dist-upgrade")
         m["phase"] = "installation finished"
@@ -963,6 +1055,8 @@ def main():
     args = options(sys.argv[1:])
     if args is None:
         return
+    if use_detached_console():
+        return detach_console(args)
     STATE.mkdir(mode=0o700, exist_ok=True)
     if STATE.is_symlink() or STATE.stat().st_uid != os.geteuid() or STATE.stat().st_mode & 0o077:
         raise RuntimeError("Unsafe backup directory")
@@ -1071,8 +1165,10 @@ def transact(originals, changes, operation=None, update_popup=False):
         if m["web"]:
             if not verified_popup():
                 raise RuntimeError("Popup verification failed")
+            print("Configuration changes verified. Restarting pveproxy; browser consoles may disconnect.", flush=True)
             run("systemctl", "restart", "pveproxy")
             health()
+            print("[OK] Proxmox HTTPS health check passed.", flush=True)
         m["state"] = "complete"
         save_manifest(b, m)
     except BaseException:
