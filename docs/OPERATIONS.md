@@ -2,11 +2,13 @@
 
 Use the [verified installation command](../README.md#run). The two menu choices have different effects on Enterprise entries.
 
-Install stops on active Ceph Enterprise sources unless you pass `--allow-ceph-disable`. Arrange a replacement first if you use Ceph. Pass `--keep-popup` for repository setup alone. These install flags work with or without `--install`. The unofficial patch provides no subscription entitlement. A proxy restart may disconnect web sessions briefly. Hard-refresh your browser afterward.
+Install stops on active Ceph Enterprise sources unless you pass `--allow-ceph-disable`. Arrange a replacement first if you use Ceph. Pass `--keep-popup` for repository setup alone. These install flags work with or without `--install`. The unofficial patch provides no subscription entitlement. A proxy restart may disconnect web sessions briefly. QuickSetup now runs interactive non-SSH operations as a transient systemd service. It prints a root-only progress log under `/run/proxmox-quicksetup-job-*/run.log`; reconnect and read the printed path if the Proxmox browser console disconnects. Configuration verification is reported before restart; the transaction is marked complete only after the HTTPS health check passes. SSH and noninteractive invocations stay synchronous. On a failed or interrupted operation, follow Recovery below. The temporary task log is retained until reboot. An interrupted browser connection does not cancel an admitted transient task; wait for its log to finish before retrying or recovering. Use a verified root-owned installer file. Hard-refresh your browser afterward.
 
 ## Update safeguards
 
 QuickSetup requires the Proxmox archive keyring and Debian's `sqv`. It checks package locks and saves source files before adding missing Trixie base, updates, security or PVE entries. Review conflicting mirrors, duplicates or unsafe trust settings manually. Existing third-party sources remain active and can supply updates. An enabled Enterprise repository requires valid access. An authorization error stops the update.
+
+APT output is streamed during update, simulation, download and installation while retaining the full output for validation and error handling.
 
 Four parallel HTTP requests check signed InRelease metadata. The default is `download.proxmox.com`. If unavailable, the fastest verified regional server wins among `na.cdn.proxmox.com`, `fr.cdn.proxmox.com` and `de.cdn.proxmox.com`. APT uses private source copies for these attempts. The host retains the standard URL even after power loss. Debian and Enterprise URLs stay unchanged. Each eligible server gets at most one attempt. Signature failures stop the operation.
 
