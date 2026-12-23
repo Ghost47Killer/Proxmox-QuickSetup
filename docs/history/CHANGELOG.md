@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.1.2 (candidate)
+## 1.1.2 (released)
 
-Detach interactive local/browser-console maintenance from pveproxy using a transient systemd service; show a private progress log and report configuration verification before restarting. Final completion still requires the HTTPS health check and durable transaction commit. Stream APT output while retaining complete results for the existing package plan and failure checks. SSH remains synchronous. Published installer pins remain unchanged pending acceptance.
+Detach interactive local/browser-console maintenance from pveproxy using a transient systemd service; show a private progress log and report configuration verification before restarting. Final completion still requires the HTTPS health check and durable transaction commit. Stream APT output while retaining complete results for the existing package plan and failure checks. SSH remains synchronous. Published installer pins and checksums were refreshed. The owner confirmed successful Install/Configure completion; live Update-mode acceptance for v1.1.2 remains separate.
 
 ## 1.1.1 (candidate)
 
