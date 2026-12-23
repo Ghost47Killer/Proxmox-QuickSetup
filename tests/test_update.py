@@ -46,6 +46,16 @@ class Environment(unittest.TestCase):
 
 
 class Sources(Environment):
+    def test_channels_and_native_architecture(self):
+        for raw in (ENTERPRISE.replace(b"trixie", b"bookworm"),
+                    b"Types: deb\nURIs: https://download.proxmox.com/debian/pve\nSuites: trixie\nComponents: pvetest\n",
+                    b"Types: deb\nURIs: http://deb.debian.org/debian\nSuites: trixie\nComponents: main\nArchitectures-Remove: amd64\n"):
+            with self.assertRaises(ValueError):
+                q.update_plan({self.ent: raw})
+        with self.assertRaises(ValueError):
+            q.update_plan({self.legacy: b"deb [arch-=amd64] http://deb.debian.org/debian trixie main\n"})
+        q.update_plan({self.ent: ENTERPRISE.replace(b"trixie", b"bookworm") + b"Enabled: no\n"})
+
     def test_add_missing_and_preserve(self):
         for enabled in (b"", b"Enabled: no\n"):
             self.ent.write_bytes(ENTERPRISE + enabled)

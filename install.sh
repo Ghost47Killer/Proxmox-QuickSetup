@@ -72,6 +72,27 @@ def compatible(uri, suite, signed):
     )
 
 
+def check_channel(path, uris, suites, components):
+    if any(map(enterprise, uris)) and suites != ["trixie"]:
+        raise ValueError(f"Wrong enterprise suite in {path}")
+    if set(components) & {"pvetest", "pve-test", "ceph-test"} or (
+        "test" in components and any("/debian/ceph" in u or "/debian/pve" in u for u in uris)
+    ):
+        raise ValueError(f"Conflicting test repository in {path}")
+
+
+def supports_native(f):
+    def values(key):
+        return set(f.get(key, "").replace(",", " ").split())
+
+    for key, add, remove in (("arch", "arch+", "arch-"),
+                             ("architectures", "architectures-add", "architectures-remove")):
+        base = values(key) if key in f else {"amd64"}
+        if "amd64" not in (base | values(add)) - values(remove):
+            return False
+    return True
+
+
 def plan_sources(apt, originals=None):
     changes = {}
     found = 0
@@ -99,6 +120,7 @@ def plan_sources(apt, originals=None):
                 comps = f.get("components", "").split()
                 if f.get("enabled", "yes").lower() in ("no", "false", "0"):
                     continue
+                check_channel(p, uris, f.get("suites", "").split(), comps)
                 if any(map(enterprise, uris)):
                     if not all(map(enterprise, uris)):
                         raise ValueError(f"Mixed Enterprise URIs: {p}")
@@ -143,6 +165,7 @@ def plan_sources(apt, originals=None):
                 if not m:
                     continue
                 kind, opts, uri, suite, comps = m.groups()
+                check_channel(p, [uri], [suite], comps.split())
                 if enterprise(uri):
                     ceph |= "/ceph" in uri
                     lines[i] = "# " + line
@@ -321,7 +344,7 @@ def rollback(b, m):
         print("Files restored. APT refresh failed; check original sources.")
 
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 SUITE = "trixie"
 DEFAULT = "download.proxmox.com"
 SERVERS = {
@@ -527,6 +550,7 @@ def update_plan(files):
                 )
             ):
                 raise ValueError(f"Review trust options in {p}")
+            check_channel(p, uris, suites, comps)
             if "deb" not in f.get("types", "").split():
                 continue
             if any(map(enterprise, uris)):
@@ -591,8 +615,7 @@ def update_plan(files):
                     len(uris) != 1
                     or suite in seen
                     or f.get("signed-by", str(DEBKEY)) != str(DEBKEY)
-                    or f.get("architectures", "amd64").split().count("amd64") != 1
-                    or "amd64" not in f.get("arch", "amd64").split()
+                    or not supports_native(f)
                 ):
                     raise ValueError(f"Duplicate or conflicting Debian source: {p}")
                 seen.add(suite)
