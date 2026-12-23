@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2 (candidate)
+
+Detach interactive local/browser-console maintenance from pveproxy using a transient systemd service; show a private progress log and report configuration verification before restarting. Final completion still requires the HTTPS health check and durable transaction commit. Stream APT output while retaining complete results for the existing package plan and failure checks. SSH remains synchronous. Published installer pins remain unchanged pending acceptance.
+
+## 1.1.1 (candidate)
+
+Validate active Enterprise suites, test channels and amd64 architecture restrictions before source changes.
+
 ## 1.1.0
 
 Promoted the release candidate without changing installer or updater behavior. A live update on Proxmox VE 9.3.1 and Debian 13.8 upgraded 56 packages, installed one new kernel package and removed none. QuickSetup verified the popup patch after the widget toolkit moved from 5.2.23 to 5.2.24. All three checked Proxmox services were active and `dpkg --audit` reported no issues.

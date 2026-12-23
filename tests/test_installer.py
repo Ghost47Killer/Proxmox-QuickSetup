@@ -9,6 +9,23 @@ exec(
 
 
 class Tests(unittest.TestCase):
+    def test_install_rejects_active_conflicts_before_editing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apt = pathlib.Path(tmp)
+            parts = apt / "sources.list.d"
+            parts.mkdir()
+            for name, entry in (
+                ("wrong.list", "deb https://enterprise.proxmox.com/debian/pve bookworm pve-enterprise"),
+                ("test.list", "deb http://download.proxmox.com/debian/pve trixie pve-test"),
+                ("test.sources", q.DESIRED.replace("pve-no-subscription", "pvetest")),
+            ):
+                path = parts / name
+                path.write_text(entry)
+                with self.assertRaises(ValueError):
+                    q.plan_sources(apt)
+                self.assertEqual(path.read_text(), entry)
+                path.unlink()
+
     def test_sources(self):
         with tempfile.TemporaryDirectory() as t:
             apt = pathlib.Path(t)
